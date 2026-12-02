@@ -36,22 +36,10 @@ object MailPresets {
     )
 }
 
-/**
- * 只做一件事：从用户自己的 IMAP 服务器上，把微信/支付宝发来的账单附件取回来。
- *
- * 强制 TLS 并校验服务器证书主机名，不提供明文回退。
- * 不经过任何第三方服务端——连接直连用户填写的地址。
- */
 object ImapClient {
 
     private const val MAX_BYTES = 20 * 1024 * 1024
 
-    /**
-     * 只允许 TLS 1.2 / 1.3。
-     *
-     * 不写死 "TLSv1.2 TLSv1.3"：旧设备（API 26–28）的 Conscrypt 未必支持 1.3，
-     * 把不支持的协议塞进 SSLParameters 会让握手直接失败。所以按本机实际能力取交集。
-     */
     private val TLS_PROTOCOLS: String by lazy {
         val supported = runCatching {
             javax.net.ssl.SSLContext.getDefault().supportedSSLParameters.protocols.toSet()
@@ -153,7 +141,6 @@ object ImapClient {
         val size = runCatching { part.size }.getOrDefault(-1)
         if (size > MAX_BYTES) return
 
-        // 声明的 size 不可信（可能是 -1，也可能撒谎），真正读取时按字节数硬限
         val bytes = runCatching {
             part.inputStream.use { it.readCapped(MAX_BYTES.toLong()) }
         }.getOrNull() ?: return
@@ -163,7 +150,6 @@ object ImapClient {
     }
 }
 
-/** 账号配置：服务器信息明文存，授权码走 Keystore 加密 */
 object MailConfig {
 
     private const val PREFS = "zz_mail"

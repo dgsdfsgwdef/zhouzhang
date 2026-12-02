@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 状态栏图标只取 alpha 通道，系统统一染色，所以用单色实心形状 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M18,3H6v18l3,-2 3,2 3,-2 3,2zM8.5,7h7v1.8h-7zM8.5,11h7v1.8h-7z" />
+</vector>

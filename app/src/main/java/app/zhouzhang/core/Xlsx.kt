@@ -6,20 +6,6 @@ import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-/**
- * 极简 xlsx 读取器。
- *
- * 不引入 Apache POI——那个库十几 MB，为了读一张账单不值得。
- * xlsx 本质是个 zip，里面 sharedStrings.xml 存字符串池，sheet1.xml 存单元格。
- * 这里只用流式解析取这两份，内存占用跟行数无关。
- *
- * 注意微信导出的 xlsx 里，时间列是 Excel 序列号（46344.655…），
- * 金额是数值，不是字符串。转换放在 Parser 里做，这里只负责把值原样取出。
- *
- * 安全边界：xlsx 可能是邮件附件，等于陌生人可控的输入。所以每一处放大都被限死——
- * 条目数、单条目解压体积、行数、列号、单元格总数。列号尤其关键：
- * `r="ZZZZZ1"` 会让朴素的实现一次性补出 1200 万个空格子。
- */
 object Xlsx {
 
     private const val SHARED = "xl/sharedStrings.xml"
@@ -62,10 +48,6 @@ object Xlsx {
         return p
     }
 
-    /**
-     * xlsx 规范里不会出现 DTD。出现就说明文件被构造过，直接拒绝——
-     * 与其指望解析器把所有实体展开场景都堵住，不如在入口拦掉。
-     */
     private fun rejectDoctype(bytes: ByteArray) {
         val n = minOf(bytes.size, 8 * 1024)
         val head = String(bytes, 0, n, Charsets.ISO_8859_1).uppercase()
@@ -74,7 +56,6 @@ object Xlsx {
         }
     }
 
-    /** <si><t>文本</t></si>，富文本会拆成多个 <r><t>，这里直接拼接 */
     private fun readShared(bytes: ByteArray): List<String> {
         rejectDoctype(bytes)
         val out = ArrayList<String>()
@@ -144,7 +125,6 @@ object Xlsx {
                                 else -> sb.toString()
                             }
                             val idx = colIndex(rf)
-                            // 列号必须落在真实范围内。否则一行就能撑爆内存。
                             if (idx >= Limits.MAX_COLUMNS) {
                                 throw InputTooLargeException("表格列号 $rf 超出上限，文件已损坏或经过构造")
                             }
@@ -172,13 +152,11 @@ object Xlsx {
         return rows
     }
 
-    /** "AB12" -> 27。只用前导字母，遇到数字停。 */
     private fun colIndex(ref: String): Int {
         var n = 0
         for (ch in ref) {
             if (ch in 'A'..'Z') {
                 n = n * 26 + (ch - 'A' + 1)
-                // 早退：继续累乘只会溢出成负数，反而绕过上限检查
                 if (n > Limits.MAX_COLUMNS * 26) return Limits.MAX_COLUMNS
             } else break
         }

@@ -38,24 +38,30 @@ data class WeekSummary(
 data class MerchantSum(val name: String, val cents: Long, val count: Int)
 data class CategoryRule(val id: Long, val keyword: String, val category: String)
 
-/**
- * 数据库全部落盘即加密（SQLCipher，AES-256）。
- *
- * 口令不写在代码里，由 DbKey 用 Android Keystore 保管。
- * 打开失败时抛异常而不是静默重建——重建等于抹掉用户的账。
- */
 class BillStore(private val context: Context) {
 
     companion object {
         private const val DB_NAME = "zhouzhang.db"
         private const val SCHEMA_VERSION = 3
 
+        /**
+         * 进程内共享一个实例。
+         * 后台收信（WorkManager）和界面会同时用到数据库，两个 SQLiteDatabase
+         * 句柄指向同一个加密文件虽然能用，但迁移逻辑可能撞车，不如只开一个。
+         */
+        @Volatile
+        private var instance: BillStore? = null
+
+        fun get(context: Context): BillStore =
+            instance ?: synchronized(this) {
+                instance ?: BillStore(context.applicationContext).also { instance = it }
+            }
+
         private const val PREFS = "zz_import"
         private const val PREF_UNDO_MAX_ID = "undo_max_id"
         private const val PREF_UNDO_COUNT = "undo_count"
         private const val PREF_WEEK_START = "week_start_day"
 
-        /** 与建表顺序一致，迁移时按列拷贝 */
         private val COLUMNS = listOf(
             "id" to "INTEGER",
             "txn_time" to "INTEGER",
@@ -96,11 +102,6 @@ class BillStore(private val context: Context) {
             )
         """.trimIndent()
 
-        /**
-         * 用户自定义的分类规则。
-         * 关键词命中商户名或商品名就把分类改掉，优先级高于内置关键词表——
-         * 用户既然手动指了，就按用户的来。
-         */
         private val RULE_DDL = """
             CREATE TABLE IF NOT EXISTS category_rule (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,12 +128,9 @@ class BillStore(private val context: Context) {
         return db
     }
 
-    // ---------------------------------------------------------------- 打开与迁移
-
     private fun openOrMigrate(file: File): SQLiteDatabase {
         val passphrase = DbKey.passphrase(context)
 
-        // 旧版本用的是明文 SQLite，检测到就先把文件挪开，稍后搬数据
         val legacy = if (file.exists() && isPlaintext(file)) {
             File(file.parentFile, "legacy_plain.db").also {
                 it.delete()
@@ -171,7 +169,6 @@ class BillStore(private val context: Context) {
         false
     }
 
-    /** 把明文库里的记录搬到加密库里，搬完再删旧文件 */
     private fun migrateFrom(legacy: File, target: SQLiteDatabase) {
         val old = android.database.sqlite.SQLiteDatabase.openDatabase(
             legacy.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
@@ -201,8 +198,6 @@ class BillStore(private val context: Context) {
         }
     }
 
-    // ---------------------------------------------------------------- 写入
-
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
     private fun maxId(db: SQLiteDatabase): Long {
@@ -213,20 +208,12 @@ class BillStore(private val context: Context) {
 
     fun weekStartDay(): Int = prefs.getInt(PREF_WEEK_START, Week.DEFAULT_START_DAY)
 
-    /**
-     * 0.3 及更早的版本固定按周三分周。升级后默认改成周一，
-     * 如果不重算，旧数据会整批落错周。这里用「配置项是否存在」判断是否首次运行。
-     */
     private fun ensureWeekStart(db: SQLiteDatabase) {
         if (prefs.contains(PREF_WEEK_START)) return
         prefs.edit().putInt(PREF_WEEK_START, Week.DEFAULT_START_DAY).apply()
         rewriteWeekKeys(db, Week.DEFAULT_START_DAY)
     }
 
-    /**
-     * 改周起始日要重算所有记录的 week_start，否则历史数据会落在错误的周里。
-     * 返回被重写的行数。
-     */
     fun setWeekStartDay(day: Int): Int {
         prefs.edit().putInt(PREF_WEEK_START, day).apply()
         return rewriteWeekKeys(db(), day)
@@ -254,13 +241,11 @@ class BillStore(private val context: Context) {
         return rows.size
     }
 
-    /** 返回 (新增, 重复)。重复靠 (platform, order_no) 唯一索引挡掉。 */
     fun insertAll(bills: List<Bill>): Pair<Int, Int> {
         if (bills.isEmpty()) return 0 to 0
         val db = db()
         val startDay = weekStartDay()
 
-        // 用户规则优先于内置关键词
         val rules = rules(db)
         val prepared = if (rules.isEmpty()) bills else bills.map { b ->
             val hit = rules.firstOrNull {
@@ -309,14 +294,8 @@ class BillStore(private val context: Context) {
         return inserted to (prepared.size - inserted)
     }
 
-    // ---------------------------------------------------------------- 撤销导入
-
     fun pendingUndoCount(): Int = prefs.getInt(PREF_UNDO_COUNT, 0)
 
-    /**
-     * 撤销上一次导入。自增 id 单调递增，所以「删掉 id 大于导入前最大 id 的行」
-     * 正好等于撤销这一批，不需要额外记录批次号。
-     */
     fun undoLastImport(): Int {
         val before = prefs.getLong(PREF_UNDO_MAX_ID, -1)
         if (before < 0) return 0
@@ -324,8 +303,6 @@ class BillStore(private val context: Context) {
         prefs.edit().remove(PREF_UNDO_MAX_ID).remove(PREF_UNDO_COUNT).apply()
         return deleted
     }
-
-    // ---------------------------------------------------------------- 分类规则
 
     fun rules(): List<CategoryRule> = rules(db())
 
@@ -339,15 +316,12 @@ class BillStore(private val context: Context) {
         return out
     }
 
-    /** 新增规则并立刻重算历史数据，返回被改写的行数 */
     fun addRule(keyword: String, category: String): Int {
         val db = db()
         db.execSQL(
             "INSERT INTO category_rule(keyword, category, created_at) VALUES(?,?,?)",
             arrayOf(keyword, category, System.currentTimeMillis())
         )
-        // 商户名里可能带 % 或 _（如「100% 鲜榨」），不转义的话会变成通配符，
-        // 一条规则就把半个账本改掉。ESCAPE 让 LIKE 按字面量匹配。
         val pattern = likePattern(keyword)
         return db.update(
             "bill",
@@ -369,7 +343,6 @@ class BillStore(private val context: Context) {
         db().delete("category_rule", "id = ?", arrayOf(id.toString()))
     }
 
-    /** 未分类的商户，按金额从大到小——先解决大头 */
     fun uncategorizedMerchants(limit: Int = 30): List<MerchantSum> {
         val out = ArrayList<MerchantSum>()
         db().rawQuery(
@@ -384,8 +357,6 @@ class BillStore(private val context: Context) {
         }
         return out
     }
-
-    // ---------------------------------------------------------------- 查询
 
     fun summary(start: LocalDate): WeekSummary {
         val key = start.toString()
@@ -465,7 +436,6 @@ class BillStore(private val context: Context) {
         return out
     }
 
-    /** [from, toExclusive) 内的全部账单。月视图明细、分类下钻都用它 */
     fun billsOfRange(from: LocalDate, toExclusive: LocalDate): List<Bill> {
         val out = ArrayList<Bill>()
         db().rawQuery(
@@ -500,10 +470,6 @@ class BillStore(private val context: Context) {
         return out
     }
 
-    /**
-     * 以 [endWeek] 结尾的最近 [weeks] 周消费合计。
-     * 缺数据的周补 0，保证返回长度恒等于 weeks —— 柱状图的横轴不能因为没消费就少一根。
-     */
     fun weeklyTotals(endWeek: LocalDate, weeks: Int): List<Pair<LocalDate, Long>> {
         val from = endWeek.minusWeeks((weeks - 1).toLong())
         val sums = HashMap<String, Long>()
@@ -527,7 +493,6 @@ class BillStore(private val context: Context) {
         )
     }
 
-    /** [from, toExclusive) 的消费合计，用于「上周同期」对比 */
     fun sumConsumption(from: LocalDate, toExclusive: LocalDate): Long {
         val b = bounds(from, toExclusive)
         db().rawQuery(
@@ -537,7 +502,6 @@ class BillStore(private val context: Context) {
         ).use { c -> return if (c.moveToFirst()) c.getLong(0) else 0L }
     }
 
-    /** 月总结按自然月统计，不按周拼接——跨月的周会重复计。 */
     fun monthSummary(month: YearMonth): MonthSummary {
         val start = month.atDay(1)
         val end = start.plusMonths(1)
@@ -572,7 +536,6 @@ class BillStore(private val context: Context) {
         return MonthSummary(month, total, count, sumConsumption(prevStart, start), categories, merchants)
     }
 
-    /** 最早一笔的日期，用来判断还能不能继续往前翻 */
     fun earliestDate(): LocalDate? {
         db().rawQuery("SELECT MIN(txn_time) FROM bill", null).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) {
@@ -583,7 +546,6 @@ class BillStore(private val context: Context) {
         return null
     }
 
-    /** 最新有数据的周，导入后自动跳过去——否则导完还停在空的本周，像是失败了 */
     fun latestDataWeek(): LocalDate? {
         db().rawQuery("SELECT MAX(week_start) FROM bill", null).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) {

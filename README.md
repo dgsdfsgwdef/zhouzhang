@@ -6,7 +6,7 @@ Zhouzhang (周账, roughly "weekly ledger") is an Android app that reads the off
 
 The data stays on the phone. There is no account to create and no server to trust. The app makes no network requests unless you turn on email import, and even then it only talks to the IMAP server you enter yourself.
 
-**Status:** v0.5.0. The database is encrypted with SQLCipher, keyed from the Android Keystore.
+**Status:** v0.6.0. The database is encrypted with SQLCipher, keyed from the Android Keystore.
 
 ## Why another bill app
 
@@ -36,6 +36,8 @@ The empty state tells you where both export screens are, so you don't have to go
 ### Email import
 
 Enter an IMAP account and app password once. When a statement email arrives, tap "Fetch" and the attachment goes into the database, no digging through folders for attachments. The app password and any zip password are encrypted with the Keystore.
+
+Turn on **auto-fetch** and it checks the mailbox every 6 hours in the background (only when connected and the battery isn't low), importing new statements and posting a notification. A background job can't prompt for a password, so encrypted attachments are skipped and flagged in settings — tap "Fetch" once to handle them.
 
 ### Cleaning
 

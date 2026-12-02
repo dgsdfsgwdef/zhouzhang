@@ -1,6 +1,8 @@
 package app.zhouzhang
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import app.zhouzhang.core.Bill
 import app.zhouzhang.core.Direction
 import app.zhouzhang.core.FlowType
@@ -65,6 +68,7 @@ import app.zhouzhang.data.MerchantSum
 import app.zhouzhang.data.MonthSummary
 import app.zhouzhang.data.SecretBox
 import app.zhouzhang.data.WeekSummary
+import app.zhouzhang.mail.AutoSync
 import app.zhouzhang.mail.ImapClient
 import app.zhouzhang.mail.MailAccount
 import app.zhouzhang.mail.MailAttachment
@@ -86,11 +90,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = BillStore(applicationContext)
+        store = BillStore.get(applicationContext)
+        // 开关还开着但任务被系统清掉时，启动补一次注册
+        AutoSync.ensureScheduled(applicationContext)
 
-        // 禁止截屏，同时让最近任务里的缩略图变成空白。
-        // 这不是应用锁（应用锁已废弃），只是不让账单金额从系统层面漏出去：
-        // 截图、录屏、任务切换缩略图都不再缓存本页内容。
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
@@ -107,12 +110,10 @@ class MainActivity : ComponentActivity() {
 
 enum class Mode(val label: String) { WEEK("周"), MONTH("月"), TREND("趋势") }
 
-/** 导入结果的三态。成功和失败不该长得一样 */
 enum class MsgKind { INFO, SUCCESS, PARTIAL, ERROR }
 
 fun money(cents: Long): String = (if (cents < 0) "-" else "") + "¥" + amountDigits(cents)
 
-/** 不带货币符号的金额。界面要把 ¥ 单独排版时用它，符号才能降一档 */
 fun amountDigits(cents: Long): String {
     val abs = kotlin.math.abs(cents)
     return "%,d.%02d".format(abs / 100, abs % 100)
@@ -183,7 +184,6 @@ fun HomeScreen(store: BillStore) {
         mailConfigured = MailConfig.load(ctx) != null
         startDay = store.weekStartDay()
 
-        // 本周只过了几天，就只和上周同样天数比；过去的周则整周对比。
         val days = if (weekStart == thisWeek) {
             (ChronoUnit.DAYS.between(weekStart, today).toInt() + 1).coerceIn(1, 7)
         } else 7
@@ -196,10 +196,6 @@ fun HomeScreen(store: BillStore) {
         withContext(Dispatchers.IO) { refresh() }
     }
 
-    /**
-     * 支持一次选多个文件（微信 + 支付宝一起导）。
-     * 中途遇到加密包就停下问密码，剩下的排进队列，输完接着导。
-     */
     fun importFiles(uris: List<Uri>, pwd: String?) {
         if (uris.isEmpty()) return
         busy = true
@@ -273,7 +269,6 @@ fun HomeScreen(store: BillStore) {
             }
 
             if (added > 0) {
-                // 导完直接跳到最新有数据的周，否则停在空的本周像是失败了
                 withContext(Dispatchers.IO) { store.latestDataWeek() }?.let { latest ->
                     weekStart = latest
                     month = YearMonth.from(latest)
@@ -290,10 +285,6 @@ fun HomeScreen(store: BillStore) {
         if (!uris.isNullOrEmpty()) importFiles(uris, null)
     }
 
-    /**
-     * 从邮箱收账单。附件直接解析入库，用户不用再选文件。
-     * 加密包先用记住的解压码试，解不开就问一次。
-     */
     fun syncMail() {
         val account = MailConfig.load(ctx)
         if (account == null) {
@@ -448,7 +439,6 @@ fun HomeScreen(store: BillStore) {
             onImport = { picker.launch(mimeTypes) },
             onSettings = { showSettings = true },
         )
-        // 解析 1–3 万行要几秒，没有进度条会像「点了没反应」
         if (busy) {
             LinearProgressIndicator(
                 modifier = Modifier
@@ -636,7 +626,6 @@ fun HomeScreen(store: BillStore) {
             MsgKind.ERROR -> "导入失败"
             MsgKind.INFO -> "提示"
         }
-        // 撤销入口只在这里出现一次：刚看完结果，是唯一有撤销意愿的时刻
         val undoButton: (@Composable () -> Unit)? = if (msgUndo) {
             {
                 TextButton(onClick = {
@@ -694,7 +683,6 @@ fun HomeScreen(store: BillStore) {
                         val pwd = password
                         askPassword = false
                         if (mail != null) {
-                            // 记住解压码，然后重收一次；下次同类账单就不用再问
                             SecretBox.put(ctx, "zip_password", pwd)
                             pendingMail = null
                             syncMail()
@@ -769,7 +757,6 @@ fun HomeScreen(store: BillStore) {
     }
 }
 
-/** 空状态引导：新用户打开就是一片空白，得先告诉他账单从哪来 */
 @Composable
 fun Onboarding(modifier: Modifier = Modifier, busy: Boolean, onImport: () -> Unit) {
     var expanded by remember { mutableStateOf<String?>(null) }
@@ -868,7 +855,6 @@ fun TrustChip(text: String) {
     }
 }
 
-/** 折叠的步骤卡：默认只占一行，点开才展开完整路径 */
 @Composable
 fun StepCard(
     platform: String,
@@ -930,7 +916,6 @@ fun StepCard(
     }
 }
 
-/** 分类整理：把未分类商户按金额列出来，点一下归到某类，并记住规则 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RulesSheet(store: BillStore, onChanged: () -> Unit) {
@@ -1086,10 +1071,8 @@ fun RulesSheet(store: BillStore, onChanged: () -> Unit) {
 
 val CATEGORIES = listOf("餐饮", "交通", "购物", "居家", "娱乐", "医疗", "教育", "通讯", "其他")
 
-/** 索引 0 对应周一（LocalDate.dayOfWeek.value = 1） */
 val WEEK_DAY_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
 
-/** 设置：周起始日 + 邮箱收单 + 账单解压码 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
@@ -1110,6 +1093,12 @@ fun SettingsSheet(
     var status by remember { mutableStateOf<String?>(null) }
     var configured by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
+    var autoOn by remember { mutableStateOf(false) }
+    var autoInfo by remember { mutableStateOf<String?>(null) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -1121,6 +1110,8 @@ fun SettingsSheet(
                 configured = true
             }
             zipPwd = SecretBox.get(ctx, "zip_password") ?: ""
+            autoOn = AutoSync.isEnabled(ctx)
+            autoInfo = AutoSync.lastResult(ctx)
         }
     }
 
@@ -1280,6 +1271,45 @@ fun SettingsSheet(
             ) { Text("立即收信", style = ZType.titleSmall) }
         }
 
+        Spacer(Modifier.height(22.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("自动收信", style = ZType.body, color = Ink.Text)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "每 6 小时检查一次邮箱，有新账单直接入库",
+                    style = ZType.caption,
+                    color = Ink.Text2,
+                )
+                if (autoInfo != null) {
+                    Spacer(Modifier.height(3.dp))
+                    Text("上次：$autoInfo", style = ZType.caption, color = Ink.Text2)
+                }
+                if (!configured) {
+                    Spacer(Modifier.height(3.dp))
+                    Text("先绑定邮箱才能开启", style = ZType.caption, color = Ink.Text2)
+                }
+            }
+            Switch(
+                checked = autoOn,
+                enabled = configured,
+                onCheckedChange = { on ->
+                    if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            ctx, Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    AutoSync.setEnabled(ctx, on)
+                    autoOn = on
+                },
+            )
+        }
+
         Spacer(Modifier.height(24.dp))
         Text("账单解压码", style = ZType.secondary, color = Ink.Text2)
         Spacer(Modifier.height(6.dp))
@@ -1362,7 +1392,6 @@ fun ZHeader(
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = ZType.titleSmall, color = Ink.Text, maxLines = 1)
-            // 滚出首屏后，周期与金额挂在这里，不占额外高度
             if (subtitle != null) {
                 Text(subtitle, style = ZType.caption, color = Ink.Text3, maxLines = 1)
             }
@@ -1431,13 +1460,6 @@ fun ModeSwitch(mode: Mode, onChange: (Mode) -> Unit) {
     }
 }
 
-/**
- * 金额。整屏唯一的视觉重心。
- *
- * ¥ 比数字小一档并共用基线——符号是单位，不该和数值抢注意力；
- * 数字走 ZType.display（内含 tnum），左右翻周时不会横向抖动。
- * 环比单独成 chip 而不是拼进字符串，涨跌才能上色。
- */
 @Composable
 fun AmountBlock(
     total: Long,
@@ -1446,7 +1468,6 @@ fun AmountBlock(
     deltaUp: Boolean = true,
     deltaLabel: String = "比上周同期",
 ) {
-    // 240ms 计数。翻周时让「数字变了」可感知，而不是整屏硬切
     val shown by animateIntAsState(
         targetValue = total.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
         animationSpec = tween(240),
@@ -1482,7 +1503,6 @@ fun AmountBlock(
     }
 }
 
-/** 涨红跌绿。中文语境的肌肉记忆，不需要额外解释 */
 @Composable
 fun DeltaChip(pct: Int, up: Boolean) {
     val fg = if (up) Ink.Up else Ink.Down
@@ -1500,7 +1520,6 @@ fun DeltaChip(pct: Int, up: Boolean) {
     }
 }
 
-/** 区块标题。「待归类」角标只在这里出现，清零即消失 */
 @Composable
 fun SectionHeader(
     title: String,
@@ -1567,7 +1586,6 @@ fun DetailHeader(dayFilter: LocalDate?, onClear: () -> Unit) {
     }
 }
 
-/** 日组头：这一天花了多少，让长列表可以跳读 */
 @Composable
 fun DayHeader(date: LocalDate, list: List<Bill>) {
     val total = list
@@ -1637,10 +1655,6 @@ fun ChartCard(
     }
 }
 
-/**
- * 七天柱状图。柱子可点——点某天筛下面明细，再点一次取消。
- * 未来日期画成淡柱且文字半透明，不再和「零消费」长得一样。
- */
 @Composable
 fun DayBars(
     days: List<DaySum>,
@@ -1789,7 +1803,6 @@ fun BillRow(b: Bill) {
             )
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 只有「非消费」才需要徽章；收入由「+」表达，不必再贴标签
                 if (b.flowType != FlowType.CONSUMPTION) {
                     MiniBadge(b.flowType.label)
                     Spacer(Modifier.width(6.dp))
@@ -1818,7 +1831,6 @@ fun BillRow(b: Bill) {
     }
 }
 
-/** 12 周趋势。点柱子直接跳到那一周 */
 @Composable
 fun TrendCard(trend: List<Pair<LocalDate, Long>>, onPick: (LocalDate) -> Unit) {
     val max = (trend.maxOfOrNull { it.second } ?: 0L).coerceAtLeast(1L)
@@ -1957,7 +1969,6 @@ fun weekRange(start: LocalDate): String {
     return "${start.monthValue}/${start.dayOfMonth} – ${end.monthValue}/${end.dayOfMonth}"
 }
 
-/** 分类下钻：这个分类这周/这月的每一笔都在这里，包括退款 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryDrillSheet(
@@ -2057,7 +2068,6 @@ fun CategoryDrillSheet(
     }
 }
 
-/** 一次性提示：刚导完才出现，可撤销、也可直接关掉，不常驻首屏 */
 @Composable
 fun UndoStrip(count: Int, onUndo: () -> Unit, onDismiss: () -> Unit) {
     Row(
@@ -2084,7 +2094,6 @@ fun UndoStrip(count: Int, onUndo: () -> Unit, onDismiss: () -> Unit) {
     }
 }
 
-/** 空周不该只画一张全零的图。给出去处，比给一个「没有数据」有用 */
 @Composable
 fun EmptyWeekCard(lastWeek: LocalDate?, onJump: (LocalDate) -> Unit) {
     Card(
@@ -2131,7 +2140,6 @@ fun EmptyWeekCard(lastWeek: LocalDate?, onJump: (LocalDate) -> Unit) {
     }
 }
 
-/** 只负责把文件原样读出来。解压、解码、格式识别全部交给 Parser。 */
 private fun readBytes(ctx: Context, uri: Uri): Pair<ByteArray, String> {
     val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)

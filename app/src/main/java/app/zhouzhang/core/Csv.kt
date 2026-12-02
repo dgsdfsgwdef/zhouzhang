@@ -5,20 +5,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
-/**
- * 容错 CSV 读取器。
- *
- * 微信账单里经常出现未转义的引号（商家名、备注），Go 的 encoding/csv 会直接
- * 报 "extraneous or missing quote"，yann0917/awm 为此修了 14 个月。
- * 这里的原则是：能救就救，绝不因为一个字符丢掉整份账单。
- *
- * 判定规则：
- *  - 只有出现在字段开头（缓冲区为空）的 " 才可能是引号开始
- *  - 引号内遇到 " 时，只有后面紧跟 , 换行 或 文件结尾，才算闭合；否则当普通字符
- *
- * 安全边界：CSV 可能是邮件附件，行数与单元格数都要限死，否则一份全是逗号的
- * 大文件能瞬间造出几千万个空字符串。
- */
 object Csv {
 
     fun parse(text: String): List<List<String>> =
@@ -57,7 +43,7 @@ object Csv {
                 when {
                     c == '"' && sb.isEmpty() -> inQuotes = true
                     c == ',' -> endCell()
-                    c == '\r' -> { /* 忽略，交给 \n 处理 */ }
+                    c == '\r' -> {  }
                     c == '\n' -> {
                         endCell()
                         rows.add(row)
@@ -80,10 +66,6 @@ object Csv {
 
     data class Decoded(val text: String, val encoding: String)
 
-    /**
-     * UTF-8 严格解码，失败则按 GB18030（GBK 超集，兼容支付宝旧账单）。
-     * 顺序不能反：GB18030 几乎不会解码失败，先试它会把 UTF-8 也当成中文乱码。
-     */
     fun decode(bytes: ByteArray): Decoded {
         return try {
             val decoder = Charsets.UTF_8.newDecoder()

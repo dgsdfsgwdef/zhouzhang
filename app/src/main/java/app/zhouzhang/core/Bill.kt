@@ -15,7 +15,6 @@ enum class Direction(val label: String) {
     NEUTRAL("不计收支"),
 }
 
-/** 资金流向：只有 CONSUMPTION 计入消费统计 */
 enum class FlowType(val label: String) {
     CONSUMPTION("消费"),
     TRANSFER("转账"),
@@ -54,12 +53,6 @@ data class ParseResult(
     val needsPassword: Boolean = false,
 )
 
-/**
- * 周起始日可配置（1=周一 … 7=周日），默认 1（周一）。
- *
- * 不用 ISO 周编号做键：ISO 8601 假定周一开始，起始日改成周三后
- * 「2026-W47」会横跨两个自然周，指代不明。用起始日期做键，排序即时间序。
- */
 object Week {
     const val DEFAULT_START_DAY = 1
 
@@ -74,7 +67,6 @@ object Week {
     fun key(date: LocalDate, startDay: Int = DEFAULT_START_DAY): String =
         startOf(date, startDay).toString()
 
-    /** 用于界面显示的「11/18 – 11/24」 */
     fun rangeLabel(start: LocalDate): String {
         val end = start.plusDays(6)
         return "%d/%d – %d/%d".format(start.monthValue, start.dayOfMonth, end.monthValue, end.dayOfMonth)

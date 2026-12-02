@@ -7,12 +7,6 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.floor
 
-/**
- * 账单解析。
- *
- * 不靠文件名、不靠用户选择平台：扫表头特征词判定，识别失败就明确报错，
- * 不猜——猜错的代价是几万条数据静默错位，比报错糟糕得多。
- */
 object Parser {
 
     private val TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
@@ -66,7 +60,6 @@ object Parser {
     }
 
     fun parse(bytes: ByteArray, sourceFile: String, password: String? = null): ParseResult {
-        // 入口先挡一道：邮件附件和用户选的文件都可能远超一份账单该有的大小
         if (bytes.size > Limits.MAX_INPUT_BYTES) {
             return failed("文件超过 ${Limits.MAX_INPUT_BYTES / 1024 / 1024} MB，不是账单文件或已损坏")
         }
@@ -80,7 +73,6 @@ object Parser {
                 error = e.message, needsPassword = true,
             )
         } catch (e: InputTooLargeException) {
-            // 压缩炸弹、超大表格都走这里。明确告诉用户是「太大」，不是「密码错」
             return failed(e.message ?: "文件内容异常")
         }
 
@@ -160,20 +152,12 @@ object Parser {
         encoding = "", totalRows = 0, issues = emptyList(), error = message,
     )
 
-    /**
-     * 三种输入形态：
-     *   1. 纯 CSV（支付宝网页端导出、手动解压后的文件）
-     *   2. XLSX（微信新版导出，时间列是 Excel 序列号）
-     *   3. 加密 zip（两家都会给，里面可能是 csv 也可能是 xlsx）
-     */
     private fun loadTable(bytes: ByteArray, password: String?): Table {
         if (!ZipUtil.isZip(bytes)) {
             val d = Csv.decode(bytes)
             return Table(Csv.parse(d.text), d.encoding)
         }
 
-        // 先按 xlsx 试。xlsx 本身就是 zip，靠能否读出工作表区分。
-        // 注意不能把「太大」也当成「不是 xlsx」吞掉，否则炸弹会继续往下走。
         val asXlsx = try {
             Xlsx.read(bytes)
         } catch (e: InputTooLargeException) {
@@ -201,7 +185,6 @@ object Parser {
         if (raw.isBlank()) return null
         val t = raw.trim()
 
-        // 微信 xlsx 的时间列是 Excel 序列号：46344.65520833333
         t.toDoubleOrNull()?.let { d -> excelSerial(d)?.let { return it } }
 
         val s = t.replace("/", "-").replace(".", "-")
@@ -217,7 +200,6 @@ object Parser {
         }
     }
 
-    /** Excel 序列日期，纪元取 1899-12-30（抵消 1900 年的闰年 bug） */
     private fun excelSerial(d: Double): LocalDateTime? {
         if (d < 20000 || d > 80000) return null
         val whole = floor(d).toLong()
@@ -230,7 +212,6 @@ object Parser {
         return date.atTime(LocalTime.ofSecondOfDay(secs))
     }
 
-    /** 金额统一转整数分。用 BigDecimal，绝不用 Double。 */
     fun parseCents(raw: String): Long? {
         if (raw.isBlank()) return null
         val cleaned = raw.replace("¥", "").replace("￥", "").replace(",", "")
@@ -274,11 +255,6 @@ object Parser {
         "通讯" to listOf("话费", "流量", "中国移动", "中国联通", "中国电信", "宽带"),
     )
 
-    /**
-     * 支付宝自己给了「交易分类」（日用百货/餐饮美食/交通出行…），
-     * 这比从商户名猜关键词可靠得多。关键词规则没命中时用它兜底，
-     * 不要浪费这个信号。
-     */
     private val ALIPAY_KIND_MAP = mapOf(
         "餐饮美食" to "餐饮",
         "交通出行" to "交通",
