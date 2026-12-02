@@ -67,6 +67,8 @@ import app.zhouzhang.data.DaySum
 import app.zhouzhang.data.MerchantSum
 import app.zhouzhang.data.MonthSummary
 import app.zhouzhang.data.SecretBox
+import app.zhouzhang.data.ZipPasswords
+import app.zhouzhang.data.parseBill
 import app.zhouzhang.data.WeekSummary
 import app.zhouzhang.mail.AutoSync
 import app.zhouzhang.mail.ImapClient
@@ -212,7 +214,7 @@ fun HomeScreen(store: BillStore) {
                 try {
                     val payload = withContext(Dispatchers.IO) { readBytes(ctx, uri) }
                     val result = withContext(Dispatchers.Default) {
-                        Parser.parse(payload.first, payload.second, pwd)
+                        parseBill(ctx, payload.first, payload.second, pwd)
                     }
                     when {
                         result.needsPassword -> {
@@ -304,7 +306,6 @@ fun HomeScreen(store: BillStore) {
                     return@launch
                 }
 
-                val stored = SecretBox.get(ctx, "zip_password")
                 var parsed = 0
                 var added = 0
                 var duplicated = 0
@@ -313,7 +314,7 @@ fun HomeScreen(store: BillStore) {
 
                 for (a in attachments) {
                     val result = withContext(Dispatchers.Default) {
-                        Parser.parse(a.bytes, a.fileName, stored)
+                        parseBill(ctx, a.bytes, a.fileName)
                     }
                     when {
                         result.needsPassword -> {
@@ -683,7 +684,7 @@ fun HomeScreen(store: BillStore) {
                         val pwd = password
                         askPassword = false
                         if (mail != null) {
-                            SecretBox.put(ctx, "zip_password", pwd)
+                            ZipPasswords.remember(ctx, pwd)
                             pendingMail = null
                             syncMail()
                         } else if (uri != null) {
@@ -1109,7 +1110,7 @@ fun SettingsSheet(
                 password = it.password
                 configured = true
             }
-            zipPwd = SecretBox.get(ctx, "zip_password") ?: ""
+            zipPwd = ZipPasswords.all(ctx).firstOrNull() ?: ""
             autoOn = AutoSync.isEnabled(ctx)
             autoInfo = AutoSync.lastResult(ctx)
         }
@@ -1335,7 +1336,7 @@ fun SettingsSheet(
                         SecretBox.remove(ctx, "zip_password")
                         status = "已清除解压码"
                     } else {
-                        SecretBox.put(ctx, "zip_password", zipPwd)
+                        ZipPasswords.remember(ctx, zipPwd)
                         status = "已保存解压码"
                     }
                 }

@@ -19,7 +19,7 @@ import androidx.work.WorkerParameters
 import app.zhouzhang.R
 import app.zhouzhang.core.Parser
 import app.zhouzhang.data.BillStore
-import app.zhouzhang.data.SecretBox
+import app.zhouzhang.data.parseBill
 import java.util.concurrent.TimeUnit
 
 /**
@@ -150,13 +150,12 @@ class MailSyncWorker(
             }
 
             val store = BillStore.get(context)
-            val password = SecretBox.get(context, "zip_password")
             var added = 0
             var needPassword = 0
             var failed = 0
 
             for (a in attachments) {
-                val result = Parser.parse(a.bytes, a.fileName, password)
+                val result = parseBill(context, a.bytes, a.fileName)
                 when {
                     // 后台问不了密码，跳过让用户下次手动收
                     result.needsPassword -> needPassword++
