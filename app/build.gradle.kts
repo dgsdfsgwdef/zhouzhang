@@ -11,8 +11,8 @@ android {
         applicationId = "app.zhouzhang"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.6.1"
+        versionCode = 10
+        versionName = "0.6.3"
     }
 
     buildTypes {

@@ -310,16 +310,19 @@ fun HomeScreen(store: BillStore) {
                 var added = 0
                 var duplicated = 0
                 var skipped = 0
-                var needPassword: MailAttachment? = null
+                var locked = 0
+                var firstLocked: MailAttachment? = null
 
                 for (a in attachments) {
                     val result = withContext(Dispatchers.Default) {
                         parseBill(ctx, a.bytes, a.fileName)
                     }
                     when {
+                        // 邮箱里可能躺着几个月前导出的旧账单，密码早就换了。
+                        // 不能因为一封解不开就中断，否则新账单永远收不进来。
                         result.needsPassword -> {
-                            needPassword = a
-                            break
+                            locked++
+                            if (firstLocked == null) firstLocked = a
                         }
 
                         result.error != null -> skipped++
@@ -333,8 +336,10 @@ fun HomeScreen(store: BillStore) {
                     }
                 }
 
-                if (needPassword != null) {
-                    pendingMail = needPassword
+                // 一个附件都解析不出来才值得打断用户；能解析的哪怕全是重复，
+                // 也说明密码没问题，剩下的只是旧邮件
+                if (locked > 0 && parsed == 0) {
+                    pendingMail = firstLocked
                     passwordError = "邮件里的账单压缩包有密码"
                     askPassword = true
                     return@launch
@@ -352,6 +357,7 @@ fun HomeScreen(store: BillStore) {
                     append("解析 $parsed 条\n")
                     append("新增 $added 条，重复 $duplicated 条")
                     if (skipped > 0) append("\n跳过 $skipped 个无法解析的附件")
+                    if (locked > 0) append("\n$locked 个旧附件的密码对不上，已跳过")
                 }
                 if (added > 0) {
                     withContext(Dispatchers.IO) { store.latestDataWeek() }?.let { latest ->
